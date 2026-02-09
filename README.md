@@ -1,10 +1,10 @@
 # AI 毒舌网红店上新自动化生成系统
 
-这个系统可以自动抓取淘宝/天猫店铺的上新商品，利用 Gemini 1.5 Pro 的多模态能力生成毒舌锐评文案，并自动合成带有配音和字幕的短视频。
+这个系统可以自动抓取淘宝/天猫店铺的上新商品，利用 Kimi (Moonshot AI) 的多模态能力生成毒舌锐评文案，并自动合成带有配音和字幕的短视频。
 
 ## 核心功能
 - **Scraper**: 使用 Playwright 抓取店铺商品图。
-- **AI Critic**: Gemini 1.5 Pro 图像识别 + 毒舌文案生成。
+- **AI Critic**: Kimi (`moonshot-v1-8k-vision-preview`) 图像识别 + 毒舌文案生成。
 - **TTS**: 使用 `edge-tts` 生成高辨识度的毒舌女声。
 - **Video Generator**: 使用 MoviePy 合成 9:16 竖屏视频，带 Ken Burns 缩放效果和字幕。
 
@@ -29,7 +29,7 @@
 
 3. **配置环境**:
    - 将 `.env.example` 重命名为 `.env`。
-   - 在 `.env` 中填入你的 `GEMINI_API_KEY`。
+   - 在 `.env` 中填入你的 `KIMI_API_KEY` (Moonshot AI)。
    - 准备一个背景音乐文件 `background_music.mp3` 放在根目录（可选）。
 
 ## 使用方法

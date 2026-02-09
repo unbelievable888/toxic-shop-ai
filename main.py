@@ -1,3 +1,4 @@
+import base64
 import os
 import json
 import asyncio
@@ -5,7 +6,7 @@ import random
 import requests
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
-import google.generativeai as genai
+from openai import OpenAI
 import edge_tts
 from moviepy.editor import (
     ImageClip, AudioFileClip, TextClip, CompositeVideoClip, vfx
@@ -16,18 +17,21 @@ load_dotenv()
 
 # ================= 配置区 =================
 CONFIG = {
-    "GEMINI_API_KEY": os.getenv("GEMINI_API_KEY"),
+    "KIMI_API_KEY": os.getenv("KIMI_API_KEY"),
     "OUTPUT_DIR": "./outputs",
     "BGM_PATH": os.getenv("BGM_PATH", "background_music.mp3"),
     "VOICE": "zh-CN-XiaoxiaoNeural",
     "RESOLUTION": (1080, 1920)
 }
 
-if not CONFIG["GEMINI_API_KEY"]:
-    print("[!] 错误: 请在 .env 文件中配置 GEMINI_API_KEY")
+if not CONFIG["KIMI_API_KEY"]:
+    print("[!] 错误: 请在 .env 文件中配置 KIMI_API_KEY")
 
 os.makedirs(CONFIG["OUTPUT_DIR"], exist_ok=True)
-genai.configure(api_key=CONFIG["GEMINI_API_KEY"])
+client = OpenAI(
+    api_key=CONFIG["KIMI_API_KEY"],
+    base_url="https://api.moonshot.cn/v1",
+)
 
 # ================= 模块 1: 数据抓取 (Scraper) =================
 class TaobaoScraper:
@@ -81,9 +85,6 @@ class TaobaoScraper:
 
 # ================= 模块 2: 多模态锐评 (AI Critic) =================
 class AICritic:
-    def __init__(self):
-        self.model = genai.GenerativeModel('gemini-1.5-pro')
-
     def analyze_product(self, img_path, title, price):
         print(f"[*] AI 正在锐评: {title}")
         prompt = f"""
@@ -103,14 +104,29 @@ class AICritic:
         """
 
         try:
-            img_data = {
-                'mime_type': 'image/jpeg',
-                'data': open(img_path, 'rb').read()
-            }
+            with open(img_path, "rb") as image_file:
+                base64_image = base64.b64encode(image_file.read()).decode('utf-8')
 
-            response = self.model.generate_content([prompt, img_data])
+            response = client.chat.completions.create(
+                model="moonshot-v1-8k-vision-preview",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": f"data:image/jpeg;base64,{base64_image}"
+                                },
+                            },
+                        ],
+                    }
+                ],
+            )
+
+            content = response.choices[0].message.content.strip()
             # 去除可能存在的 Markdown 格式
-            content = response.text.strip()
             if content.startswith("```json"):
                 content = content[7:-3]
             elif content.startswith("```"):
