@@ -8,9 +8,10 @@ from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 from openai import OpenAI
 import edge_tts
-from moviepy.editor import (
-    ImageClip, AudioFileClip, TextClip, CompositeVideoClip, vfx
-)
+from moviepy import ImageClip, AudioFileClip, TextClip, CompositeVideoClip
+import moviepy.video.fx as vfx
+from PIL import Image
+import io
 
 # 加载环境变量
 load_dotenv()
@@ -29,7 +30,7 @@ if not CONFIG["KIMI_API_KEY"]:
 os.makedirs(CONFIG["OUTPUT_DIR"], exist_ok=True)
 client = OpenAI(
     api_key=CONFIG["KIMI_API_KEY"],
-    base_url="https://api.moonshot.cn/v1",
+    base_url="https://oneapi.qunhequnhe.com/v1/",
 )
 
 # ================= 模块 1: 数据抓取 (Scraper) =================
@@ -44,40 +45,95 @@ class TaobaoScraper:
             page = await context.new_page()
 
             print(f"[*] 正在访问店铺: {shop_url}")
-            await page.goto(shop_url, wait_until="networkidle")
-            await asyncio.sleep(random.uniform(3, 5))
+            try:
+                # 淘宝详情页或店铺首页
+                await page.goto(shop_url, wait_until="domcontentloaded", timeout=60000)
+                # 等待商品列表可能出现的节点
+                try:
+                    await page.wait_for_selector(".item, .dl-item, .item-name, img", timeout=10000)
+                except:
+                    pass
+                print(f"[*] 当前页面 URL: {page.url}")
+            except Exception as e:
+                print(f"[!] 访问超时或出错，尝试继续执行: {e}")
 
-            # 模拟滚动加载更多商品
-            for _ in range(3):
-                await page.evaluate("window.scrollBy(0, 800)")
+            await asyncio.sleep(random.uniform(5, 8))
+
+            # 模拟滚动以触发懒加载
+            for _ in range(5):
+                await page.evaluate("window.scrollBy(0, 1000)")
                 await asyncio.sleep(1)
 
             products = []
-            # 注意：淘宝/天猫的选择器经常变化，此处为示例
-            # 实际使用时需要根据具体页面结构调整
-            items = await page.query_selector_all(".item, .p-item, .product-item")
 
-            print(f"[*] 找到 {len(items)} 个候选商品")
+            # 淘宝店铺首页典型的商品项选择器
+            items = await page.query_selector_all("//div[contains(@class, 'item')] | //dl[contains(@class, 'item')]")
+            print(f"[*] 找到 {len(items)} 个候选节点")
 
-            for item in items[:5]:
+            for item in items:
+                if len(products) >= 5: break
                 try:
-                    title_el = await item.query_selector(".title, .name")
+                    # 寻找大图
                     img_el = await item.query_selector("img")
-                    price_el = await item.query_selector(".price, .p-price")
+                    if not img_el: continue
 
-                    if title_el and img_el:
-                        img_url = await img_el.get_attribute("src")
-                        if not img_url.startswith("http"):
-                            img_url = "https:" + img_url
+                    # 淘宝常用的懒加载属性
+                    img_url = (await img_el.get_attribute("data-ks-lazyload") or
+                               await img_el.get_attribute("data-src") or
+                               await img_el.get_attribute("src"))
 
-                        products.append({
-                            "title": (await title_el.inner_text()).strip(),
-                            "img_url": img_url,
-                            "price": (await price_el.inner_text()).strip() if price_el else "未知"
-                        })
-                except Exception as e:
-                    print(f"[!] 抓取单个商品失败: {e}")
+                    if not img_url: continue
+                    if img_url.startswith("//"): img_url = "https:" + img_url
+
+                    # 过滤掉头像、图标等小图
+                    if any(x in img_url.lower() for x in ["avatar", "icon", "logo", "assets", "gif"]): continue
+
+                    # 提取标题
+                    title_text = ""
+                    # 寻找包含标题的 a 标签
+                    title_el = await item.query_selector("a.item-name, a.title, .item-name, .title")
+                    if title_el:
+                        title_text = (await title_el.inner_text()).strip()
+
+                    if not title_text:
+                        # 尝试从 img 的 alt 属性获取
+                        title_text = (await img_el.get_attribute("alt") or "").strip()
+
+                    if not title_text or len(title_text) < 4:
+                        continue
+
+                    # 提取价格
+                    price_text = "查看详情"
+                    price_el = await item.query_selector(".price, .c-price, .j_Price")
+                    if price_el:
+                        price_text = (await price_el.inner_text()).strip()
+
+                    products.append({
+                        "title": title_text[:60],
+                        "img_url": img_url,
+                        "price": price_text
+                    })
+                except:
                     continue
+
+            # 如果还是没找到，尝试直接抓取所有大图并赋予占位标题（最后手段）
+            if not products:
+                print("[*] 正在尝试最后手段：抓取所有大图...")
+                imgs = await page.query_selector_all("img")
+                for img in imgs:
+                    if len(products) >= 5: break
+                    src = await img.get_attribute("src") or await img.get_attribute("data-src")
+                    if not src: continue
+                    if src.startswith("//"): src = "https:" + src
+                    # 过滤掉尺寸太小的图片（通常商品图较大）
+                    width = await img.get_attribute("width")
+                    if width and int(width) < 100: continue
+
+                    products.append({
+                        "title": "精选好物",
+                        "img_url": src,
+                        "price": "爆款"
+                    })
 
             await browser.close()
             return products
@@ -103,11 +159,16 @@ class AICritic:
         """
 
         try:
-            with open(img_path, "rb") as image_file:
-                base64_image = base64.b64encode(image_file.read()).decode('utf-8')
+            # 转换为兼容的 JPEG 格式
+            with Image.open(img_path) as img:
+                if img.mode in ("RGBA", "P"):
+                    img = img.convert("RGB")
+                img_byte_arr = io.BytesIO()
+                img.save(img_byte_arr, format='JPEG')
+                base64_image = base64.b64encode(img_byte_arr.getvalue()).decode('utf-8')
 
             response = client.chat.completions.create(
-                model="moonshot-v1-8k-vision-preview",
+                model="moonshot-v1-8k-vision",
                 messages=[
                     {
                         "role": "user",
@@ -154,35 +215,29 @@ class VideoGenerator:
             audio = AudioFileClip(audio_path)
             duration = audio.duration
 
-            # 1. 背景主图 (Ken Burns 效果)
+            # 1. 背景主图 (简化版，避开 v2 动态 resize 问题)
             base_img = (ImageClip(img_path)
-                        .set_duration(duration)
-                        .resize(height=CONFIG["RESOLUTION"][1]))
+                        .with_duration(duration)
+                        .resized(height=CONFIG["RESOLUTION"][1]))
 
-            # 计算居中位置
-            base_img = base_img.set_position('center')
+            video_bg = base_img.with_fps(30).with_position('center')
 
-            # Ken Burns 动画
-            video_bg = base_img.fx(vfx.resize, lambda t: 1.0 + 0.15 * (t / duration))
-            video_bg = video_bg.set_fps(30).set_position('center')
-
-            # 2. 标题和字幕 (注意：ImageMagick 必须安装)
-            # 顶部标题
+            # 2. 标题和字幕
             try:
-                title_clip = (TextClip(script_data['hook'], fontsize=70, color='yellow',
-                                       font='Arial-Bold', method='caption', size=(900, None))
-                              .set_duration(duration)
-                              .set_position(('center', 250)))
+                # v2 中 TextClip 参数有所变化
+                title_clip = (TextClip(text=script_data['hook'], font_size=70, color='yellow',
+                                       method='caption', size=(900, None))
+                              .with_duration(duration)
+                              .with_position(('center', 250)))
 
-                # 底部字幕
-                sub_clip = (TextClip(script_data['script'], fontsize=45, color='white',
-                                     font='Arial', method='caption', size=(900, None))
-                            .set_duration(duration)
-                            .set_position(('center', 1400)))
+                sub_clip = (TextClip(text=script_data['script'], font_size=45, color='white',
+                                     method='caption', size=(900, None))
+                            .with_duration(duration)
+                            .with_position(('center', 1400)))
 
                 clips = [video_bg, title_clip, sub_clip]
             except Exception as te:
-                print(f"[!] 字幕生成失败 (可能未安装 ImageMagick): {te}")
+                print(f"[!] 字幕生成失败: {te}")
                 clips = [video_bg]
 
             # 3. 设置音频
@@ -190,7 +245,7 @@ class VideoGenerator:
 
             # 4. 输出
             final_video = CompositeVideoClip(clips, size=CONFIG["RESOLUTION"])
-            final_video = final_video.set_audio(final_audio)
+            final_video = final_video.with_audio(final_audio)
 
             final_video.write_videofile(output_path, codec="libx264", audio_codec="aac", fps=30, threads=4)
         except Exception as e:
