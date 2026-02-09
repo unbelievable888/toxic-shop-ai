@@ -19,7 +19,6 @@ load_dotenv()
 CONFIG = {
     "KIMI_API_KEY": os.getenv("KIMI_API_KEY"),
     "OUTPUT_DIR": "./outputs",
-    "BGM_PATH": os.getenv("BGM_PATH", "background_music.mp3"),
     "VOICE": "zh-CN-XiaoxiaoNeural",
     "RESOLUTION": (1080, 1920)
 }
@@ -186,13 +185,8 @@ class VideoGenerator:
                 print(f"[!] 字幕生成失败 (可能未安装 ImageMagick): {te}")
                 clips = [video_bg]
 
-            # 3. 合成音频
-            if os.path.exists(CONFIG["BGM_PATH"]):
-                bgm = AudioFileClip(CONFIG["BGM_PATH"]).volumex(0.15).set_duration(duration)
-                from moviepy.audio.AudioClip import CompositeAudioClip
-                final_audio = CompositeAudioClip([audio, bgm])
-            else:
-                final_audio = audio
+            # 3. 设置音频
+            final_audio = audio
 
             # 4. 输出
             final_video = CompositeVideoClip(clips, size=CONFIG["RESOLUTION"])

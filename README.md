@@ -30,7 +30,6 @@
 3. **配置环境**:
    - 将 `.env.example` 重命名为 `.env`。
    - 在 `.env` 中填入你的 `KIMI_API_KEY` (Moonshot AI)。
-   - 准备一个背景音乐文件 `background_music.mp3` 放在根目录（可选）。
 
 ## 使用方法
 运行主程序：
